@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Technician Skill Matcher</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/xlsx/dist/xlsx.full.min.js"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        :root { font-family: 'Inter', sans-serif; }
+        /* Style for the file input button */
+        .file-upload-label {
+            display: inline-block;
+            cursor: pointer;
+            padding: 10px 20px;
+            background-color: #3b82f6; /* Blue-500 */
+            color: white;
+            border-radius: 8px;
+            font-weight: 600;
+            transition: background-color 0.2s;
+        }
+        .file-upload-label:hover {
+            background-color: #2563eb; /* Blue-600 */
+        }
+        .file-upload-label:active {
+            background-color: #1d4ed8; /* Blue-700 */
+        }
+        #excelFile {
+            display: none;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen p-4 sm:p-8">
+
+    <!-- Core App Container -->
+    <div class="max-w-4xl mx-auto bg-white shadow-xl rounded-2xl p-6 sm:p-10 border border-gray-100">
+
+        <!-- Header -->
+        <header class="text-center mb-10">
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-blue-800">
+                <i data-lucide="brain-circuit" class="w-8 h-8 inline-block align-text-bottom mr-2 text-blue-600"></i>
+                AI Skill Automation
+            </h1>
+            <p class="text-gray-600 mt-2 text-lg">Unstructured Excel Data to Matched Technician Assets</p>
+        </header>
+
+        <!-- Step 1: File Input -->
+        <section id="step-1" class="mb-8 p-6 bg-blue-50 rounded-xl border border-blue-200">
+            <h2 class="text-xl font-semibold text-blue-700 mb-4 flex items-center">
+                <i data-lucide="upload-cloud" class="w-5 h-5 mr-2"></i> 1. Upload Technician Schedule (Excel)
+            </h2>
+            <div class="flex flex-col sm:flex-row items-center gap-4">
+                <input type="file" id="excelFile" accept=".xlsx, .xls" onchange="displayFileName(this)">
+                <label for="excelFile" class="file-upload-label">
+                    Choose Excel File
+                </label>
+                <span id="fileNameDisplay" class="text-gray-600 truncate max-w-full sm:max-w-xs">No file selected.</span>
+            </div>
+        </section>
+
+        <!-- Step 2: Asset Requirements -->
+        <section id="step-2" class="mb-8 p-6 bg-yellow-50 rounded-xl border border-yellow-200">
+            <h2 class="text-xl font-semibold text-yellow-700 mb-4 flex items-center">
+                <i data-lucide="wrench" class="w-5 h-5 mr-2"></i> 2. Define Asset Requirement
+            </h2>
+            <p class="text-sm text-gray-500 mb-3">Provide the repair task or asset requirement that needs a skilled technician (e.g., "Emergency repair of a 480V three-phase motor control center").</p>
+            <textarea id="assetRequirement" rows="3" placeholder="Enter specific asset repair requirement here..." class="w-full p-3 border border-gray-300 rounded-lg focus:ring-yellow-500 focus:border-yellow-500"></textarea>
+        </section>
+
+        <!-- Process Button -->
+        <div class="text-center mb-8">
+            <button type="submit" id="processButton" onclick="startProcessing()" disabled class="px-8 py-3 bg-green-500 text-white font-bold text-lg rounded-xl shadow-lg transition duration-200 hover:bg-green-600 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center mx-auto">
+                <i data-lucide="cpu" class="w-5 h-5 mr-3"></i>
+                Start AI Skill Extraction and Match
+            </button>
+        </div>
+
+        <!-- Output and Status -->
+        <section id="output" class="p-6 bg-white rounded-xl shadow-inner border border-gray-200">
+            <h2 class="text-xl font-semibold text-gray-800 mb-4 flex items-center">
+                <i data-lucide="list-checks" class="w-5 h-5 mr-2"></i> Results
+            </h2>
+            <div id="statusMessage" class="text-blue-600 font-medium mb-4 min-h-6">Ready for input.</div>
+            <!-- Structured Data Output -->
+            <div id="structuredDataOutput" class="mb-6 hidden">
+                <h3 class="text-lg font-bold text-gray-700 mb-2 border-b pb-1">AI-Structured Technician Data:</h3>
+                <pre id="structuredData" class="bg-gray-800 text-green-400 p-4 rounded-lg text-sm overflow-x-auto"></pre>
+            </div>
+
+            <!-- Matching Result Output -->
+            <div id="matchingResultOutput" class="hidden">
+                <h3 class="text-lg font-bold text-gray-700 mb-2 border-b pb-1">Semantic Match Result:</h3>
+                <div id="matchResult" class="p-4 bg-purple-50 rounded-lg text-gray-700 border border-purple-200"></div>
+            </div>
+        </section>
+
+    </div>
+
+    <!-- JavaScript Logic -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, getDocs, doc, setDoc, getDoc, query, onSnapshot, orderBy, limit, where } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // --- Globals ---
+        let app, db, auth, userId;
+        const LLM_MODEL = "gemini-2.5-flash-preview-09-2025";
+        const LLM_API_URL = `https://generativelanguage.googleapis.com/v1beta/models/${LLM_MODEL}:generateContent?key=${""}`;
+        
+        // --- Firebase Initialization and Auth ---
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+        if (Object.keys(firebaseConfig).length > 0) {
+            setLogLevel('Debug');
+            app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    userId = user.uid;
+                    console.log("Firebase Auth Ready. User ID:", userId);
+                } else {
+                    console.log("No user signed in. Attempting anonymous sign-in.");
+                    userId = crypto.randomUUID(); // Fallback ID
+                    signInAnonymously(auth).catch(e => console.error("Anonymous sign-in failed:", e));
+                }
+            });
+
+            const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+            if (initialAuthToken) {
+                signInWithCustomToken(auth, initialAuthToken).catch(e => console.error("Custom token sign-in failed:", e));
+            } else {
+                signInAnonymously(auth).catch(e => console.error("Anonymous sign-in failed:", e));
+            }
+        } else {
+            console.warn("Firebase config not available. Proceeding without persistent storage or real-time updates.");
+        }
+        
+        // --- UI Functions ---
+        window.displayFileName = (input) => {
+            const display = document.getElementById('fileNameDisplay');
+            const button = document.getElementById('processButton');
+            if (input.files && input.files.length > 0) {
+                display.textContent = input.files[0].name;
+                button.disabled = false;
+            } else {
+                display.textContent = 'No file selected.';
+                button.disabled = true;
+            }
+        }
+
+        const setStatus = (message, colorClass = 'text-blue-600') => {
+            const statusElement = document.getElementById('statusMessage');
+            statusElement.textContent = message;
+            statusElement.className = `font-medium mb-4 min-h-6 ${colorClass}`;
+        }
+
+        const setLoading = (isLoading) => {
+            const button = document.getElementById('processButton');
+            button.disabled = isLoading;
+            button.innerHTML = isLoading 
+                ? '<i data-lucide="loader-circle" class="w-5 h-5 mr-3 animate-spin"></i> Processing...'
+                : '<i data-lucide="cpu" class="w-5 h-5 mr-3"></i> Start AI Skill Extraction & Match';
+            lucide.createIcons(); // Re-render icons after changing innerHTML
+        }
+        
+        // --- Core Application Logic ---
+
+        window.startProcessing = async () => {
+            const fileInput = document.getElementById('excelFile');
+            const requirement = document.getElementById('assetRequirement').value.trim();
+            const structuredDataOutput = document.getElementById('structuredDataOutput');
+            const matchingResultOutput = document.getElementById('matchingResultOutput');
+            const structuredDataPre = document.getElementById('structuredData');
+            const matchResultDiv = document.getElementById('matchResult');
+
+            structuredDataOutput.classList.add('hidden');
+            matchingResultOutput.classList.add('hidden');
+
+            if (!fileInput.files || fileInput.files.length === 0 || requirement === '') {
+                setStatus('Please select an Excel file and enter an asset requirement.', 'text-red-500');
+                return;
+            }
+
+            setLoading(true);
+            setStatus('Step 1/3: Reading Excel file...');
+
+            try {
+                // 1. Read and Parse Excel
+                const rawTextData = await parseExcel(fileInput.files[0]);
+                setStatus(`Step 2/3: Excel parsed. Sending ${rawTextData.length} chars to AI for structuring...`, 'text-purple-600');
+
+                // 2. AI Structuring
+                const structuredSkills = await callAIForStructure(rawTextData);
+                structuredDataPre.textContent = JSON.stringify(structuredSkills, null, 2);
+                structuredDataOutput.classList.remove('hidden');
+
+                setStatus('Step 3/3: Structured data received. Performing semantic matching...', 'text-orange-600');
+
+                // 3. AI Semantic Matching
+                const matchingResult = await callAIForMatching(structuredSkills, requirement);
+                matchResultDiv.innerHTML = formatMatchingResult(matchingResult);
+                matchingResultOutput.classList.remove('hidden');
+
+                setStatus('Processing Complete! See results below.', 'text-green-600');
+
+            } catch (error) {
+                console.error("Processing Error:", error);
+                setStatus(`FATAL ERROR: ${error.message}`, 'text-red-600');
+            } finally {
+                setLoading(false);
+            }
+        }
+
+        // --- Data Handling & LLM Calls ---
+
+        /** Reads an Excel file and returns a raw string representation of the data. */
+        const parseExcel = (file) => {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    const data = new Uint8Array(e.target.result);
+                    const workbook = XLSX.read(data, {type: 'array'});
+                    const sheetName = workbook.SheetNames[0];
+                    const worksheet = workbook.Sheets[sheetName];
+                    
+                    // Convert the sheet to a simple array of arrays (or CSV string)
+                    // We send the raw data to the LLM to handle the dynamic structure.
+                    const sheetData = XLSX.utils.sheet_to_json(worksheet, {header: 1, raw: true});
+                    
+                    // Convert to a clean string representation for the LLM
+                    const rawString = sheetData.map(row => row.join(' | ')).join('\n');
+                    resolve(rawString);
+                };
+                reader.onerror = (error) => reject(error);
+                reader.readAsArrayBuffer(file);
+            });
+        }
+
+        /**
+         * Calls the Gemini API to structure the raw text data into a defined JSON schema.
+         * @param {string} rawData - The raw text content from the Excel file.
+         */
+        const callAIForStructure = async (rawData) => {
+            const systemPrompt = "You are a data structuring engine. Analyze the provided raw, unformatted technician schedule data (separated by '|' and newlines). Your task is to extract the technician's full name and their explicit skills/certifications mentioned in the schedule. Do not invent skills. If a shift is mentioned, try to capture it. Return the result strictly in the requested JSON format.";
+            const userQuery = `Raw Technician Schedule Data:\n---\n${rawData}\n---\nExtract the structured data.`;
+            
+            // Define the strict JSON schema for output
+            const responseSchema = {
+                type: "ARRAY",
+                items: {
+                    type: "OBJECT",
+                    properties: {
+                        "name": { "type": "STRING", "description": "Technician's Full Name" },
+                        "shift": { "type": "STRING", "description": "Assigned shift (e.g., 'Maint', 'Day', 'Shift 1'). Use 'Unknown' if not found." },
+                        "raw_skills": { 
+                            "type": "ARRAY", 
+                            "items": { "type": "STRING" },
+                            "description": "List of explicit skills or certifications mentioned."
+                        }
+                    },
+                    "required": ["name", "raw_skills", "shift"]
+                }
+            };
+            
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    responseSchema: responseSchema
+                }
+            };
+
+            const response = await fetchWithBackoff(LLM_API_URL, payload);
+            const result = await response.json();
+
+            const jsonString = result.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (!jsonString) {
+                throw new Error("AI failed to return structured JSON data.");
+            }
+            return JSON.parse(jsonString);
+        }
+
+        /**
+         * Calls the Gemini API to perform semantic matching between the structured skills and the requirement.
+         * @param {Array} structuredSkills - The structured technician skill list.
+         * @param {string} requirement - The asset repair requirement.
+         */
+        const callAIForMatching = async (structuredSkills, requirement) => {
+            // Prepare the structured skills for the prompt
+            const skillListText = structuredSkills.map(tech => 
+                `- ${tech.name} (Shift: ${tech.shift}): ${tech.raw_skills.join(', ')}`
+            ).join('\n');
+
+            const systemPrompt = "You are an expert resource allocation specialist. Your goal is to semantically match the provided asset requirement to the most suitable technician from the list. Analyze the technician's skills against the job requirements. Provide a final, brief recommendation of the top 1-2 technicians and a concise, one-paragraph justification for your choice, explicitly linking their skills (even semantically similar ones) to the requirement. Do not use markdown headers or bullet points in the final output.";
+            
+            const userQuery = `Asset Repair Requirement: "${requirement}"\n\nAvailable Technicians and Skills:\n${skillListText}\n\nBased on the above, which technician(s) are the best match and why?`;
+            
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                // Enable Google Search grounding for potentially specific equipment terms
+                tools: [{ "google_search": {} }], 
+            };
+
+            const response = await fetchWithBackoff(LLM_API_URL, payload);
+            const result = await response.json();
+            
+            const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (!text) {
+                throw new Error("AI failed to return a semantic matching result.");
+            }
+            return text;
+        }
+
+        // --- Utility for API Calls with Backoff ---
+        const fetchWithBackoff = async (url, payload, maxRetries = 5) => {
+            const apiKey = ""; // Canvas provides this dynamically
+            const fullUrl = `${url.split('?')[0]}?key=${apiKey}`; 
+
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(fullUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (response.ok) {
+                        return response;
+                    }
+
+                    // Handle 429 (Rate Limit) or other retryable errors
+                    if (response.status === 429 || response.status >= 500) {
+                        const delay = Math.pow(2, i) * 1000 + Math.random() * 1000;
+                        console.log(`Retrying API call in ${Math.round(delay / 1000)}s...`);
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        continue;
+                    }
+
+                    // For non-retryable errors, throw immediately
+                    const errorDetails = await response.text();
+                    throw new Error(`API Error ${response.status}: ${errorDetails}`);
+
+                } catch (error) {
+                    if (i === maxRetries - 1) throw error;
+                    // Wait before the next retry
+                    const delay = Math.pow(2, i) * 1000 + Math.random() * 1000;
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                }
+            }
+        };
+
+        // --- Formatting Output ---
+        const formatMatchingResult = (text) => {
+            // Simple markdown-to-HTML conversion for a cleaner look
+            return text
+                .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>') // Bold
+                .replace(/\*(.*?)\*/g, '<em>$1</em>')     // Italics
+                .replace(/\n/g, '<br>');                  // Newlines
+        }
+
+        // Initialize Lucide Icons on load
+        window.onload = () => {
+            lucide.createIcons();
+        }
+    </script>
+</body>
+</html>
